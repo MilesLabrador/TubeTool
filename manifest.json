@@ -1,0 +1,32 @@
+{
+  "manifest_version": 2,
+  "name": "TubeTool – Playlist Search",
+  "version": "1.0.0",
+  "description": "Adds a live search box to the YouTube 'Save to playlist' popup so you can instantly filter your playlists by title.",
+
+  "icons": {
+    "16":  "icons/icon-16.png",
+    "48":  "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+
+  "content_scripts": [
+    {
+      "matches":   ["*://www.youtube.com/*"],
+      "js":        ["content.js"],
+      "css":       ["content.css"],
+      "run_at":    "document_idle"
+    }
+  ],
+
+  "browser_specific_settings": {
+    "gecko": {
+      "id":                  "tubetool-playlist-search@latemirage.com",
+      "strict_min_version":  "140.0",
+      "data_collection_permissions": {
+        "required": ["none"],
+        "optional": []
+      }
+    }
+  }
+}
