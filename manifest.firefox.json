@@ -1,5 +1,5 @@
 {
-  "manifest_version": 2,
+  "manifest_version": 3,
   "name": "TubeTool – Playlist Search",
   "version": "1.0.0",
   "description": "Adds a live search box to the YouTube 'Save to playlist' popup so you can instantly filter your playlists by title.",

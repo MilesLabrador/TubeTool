@@ -33,10 +33,15 @@ const SHEET_SELECTORS = [
 
 /*
  * The scrollable list that contains the individual playlist entries.
+ *
+ * Deliberately requires role="list": the "..." action menu on a video
+ * (Add to queue / Save to Watch later / Not interested / Report) is also a
+ * <yt-contextual-sheet-layout> containing a <yt-list-view-model>, but that
+ * one is role="menu" with role="menuitem" rows — a bare tag-name fallback
+ * here would match it too.
  */
 const LIST_SELECTORS = [
   "yt-list-view-model[role='list']",
-  "yt-list-view-model",
   "#playlists.ytd-add-to-playlist-renderer",
 ];
 
@@ -289,7 +294,13 @@ function findSheet(root) {
  * @returns {boolean}
  */
 function isSaveToPlaylistDialog(sheetEl) {
-  // Current UI: panel header with aria-label containing "Save".
+  // Current UI: panel header with aria-label containing "Save", e.g.
+  // yt-panel-header-view-model[aria-label="Save video to..."]. Confirmed
+  // against live markup: the "..." action menu (Add to queue / Save to
+  // Watch later / Not interested / Report) is also a
+  // yt-contextual-sheet-layout, but its header container is always empty —
+  // it has no yt-panel-header-view-model at all — so this check alone
+  // already separates the two without needing a looser text-scan fallback.
   const header = sheetEl.querySelector(HEADER_SELECTOR);
   if (header) {
     const label = header.getAttribute("aria-label") || "";
@@ -299,15 +310,68 @@ function isSaveToPlaylistDialog(sheetEl) {
   // Legacy renderer is always the save dialog.
   if (sheetEl.tagName === "YTD-ADD-TO-PLAYLIST-RENDERER") return true;
 
-  // Fallback: look for the text "Save to" anywhere in the header area.
-  const headerArea = sheetEl.querySelector(
-    ".ytContextualSheetLayoutHeaderContainer, #header"
-  );
-  if (headerArea && /save\s+to/i.test(headerArea.textContent || "")) {
-    return true;
-  }
-
   return false;
+}
+
+/**
+ * Returns true when `items` look like actual playlist rows (each carrying a
+ * privacy/selection state in its aria-label, e.g.
+ * "My Mix, Private, Not selected") rather than action-menu rows such as
+ * "Add to queue" or "Save to playlist" from the "..." context menu.
+ *
+ * Used as a second gate in addition to isSaveToPlaylistDialog() so a menu
+ * that slips past the header check still won't get a search bar injected
+ * into it.
+ *
+ * @param {Element[]} items
+ * @returns {boolean}
+ */
+
+/*
+ * The "..." action menu draws its rows from a small, fixed vocabulary of
+ * action verbs (as opposed to playlist rows, which are arbitrary
+ * user-created names). This list is a more portable discriminator than
+ * aria-label/role structure, which has been observed to differ between
+ * YouTube's desktop and mobile-web layouts.
+ */
+const ACTION_MENU_LABELS = new Set([
+  "add to queue",
+  "save to watch later",
+  "remove from watch later",
+  "save to playlist",
+  "download",
+  "share",
+  "not interested",
+  "don't recommend channel",
+  "report",
+  "clip",
+  "like",
+  "dislike",
+]);
+
+function looksLikePlaylistList(items) {
+  const titles = items
+    .map((item) => normalise(getPlaylistTitle(item)))
+    .filter(Boolean);
+
+  if (titles.length === 0) return false;
+
+  // If every row's title matches the action menu's known vocabulary, this
+  // is that menu, not the playlist list — regardless of what the header or
+  // per-item aria-label pattern suggested.
+  if (titles.every((t) => ACTION_MENU_LABELS.has(t))) return false;
+
+  // Secondary signal: real playlist rows carry a privacy/selection state in
+  // their aria-label, e.g. "My Mix, Private, Not selected".
+  return items.some((item) => {
+    const listItem = item.querySelector("yt-list-item-view-model[role='listitem']");
+    const label = (
+      (listItem && listItem.getAttribute("aria-label")) ||
+      item.getAttribute("aria-label") ||
+      ""
+    ).trim();
+    return /,\s*(private|public|unlisted)\b/i.test(label) || /\bnot selected\b|\bselected\b/i.test(label);
+  });
 }
 
 /**
@@ -342,25 +406,50 @@ function findItems(list) {
 // ─── Injection ───────────────────────────────────────────────────────────────
 
 /*
- * Tracks which sheet elements have already been processed so we never inject
- * the search bar more than once per dialog instance.
+ * Tracks active search-bar injections, keyed by sheet element.
+ *
+ * YouTube reuses a single sheet element across unrelated popups on the same
+ * page: opening the "..." action menu on one video, then the "..." menu on
+ * a *different* video, can swap that same element's header/list content
+ * in place rather than creating a new sheet. A one-shot "already handled
+ * this element" flag would leave a stale search bar sitting in a menu it no
+ * longer belongs to (inserted as a sibling of the content container, our
+ * markup isn't touched by YouTube's content swap). So state is tracked as a
+ * teardown-able session instead: evaluateSheet() re-derives, on every
+ * relevant mutation, whether a given sheet element currently *is* the save
+ * dialog, injecting when it newly qualifies and tearing down when it stops.
  */
-const injectedSheets = new WeakSet();
+const sheetSessions = new WeakMap();
 
 /**
- * Injects the search bar into a sheet element.
+ * Removes a previously-injected search bar and disconnects its observer,
+ * if this sheet element currently has one.
+ *
+ * @param {Element} sheetEl
+ */
+function teardownSheet(sheetEl) {
+  const session = sheetSessions.get(sheetEl);
+  if (!session) return;
+
+  session.listObserver.disconnect();
+  session.wrapper.remove();
+  session.empty.remove();
+  sheetSessions.delete(sheetEl);
+}
+
+/**
+ * Injects the search bar into a sheet element confirmed to be the "Save to
+ * playlist" dialog. No-ops if a session is already active for this element.
  *
  * YouTube renders playlist items lazily, so this function retries until the
- * list is populated before injecting.
+ * list is populated before injecting. Each attempt re-validates that the
+ * sheet is still the save dialog, since YouTube may swap its content to a
+ * different popup while a retry is pending.
  *
  * @param {Element} sheetEl
  */
 function injectSearchBar(sheetEl) {
-  if (injectedSheets.has(sheetEl)) return;
-  if (!isSaveToPlaylistDialog(sheetEl)) return;
-
-  // Reserve the slot immediately to prevent concurrent injection attempts.
-  injectedSheets.add(sheetEl);
+  if (sheetSessions.has(sheetEl)) return;
 
   const MAX_ATTEMPTS = 25;
   const RETRY_MS     = 80;
@@ -369,10 +458,16 @@ function injectSearchBar(sheetEl) {
   function tryInject() {
     attempts++;
 
+    if (!document.contains(sheetEl) || !isSaveToPlaylistDialog(sheetEl)) return;
+
     const list  = findList(sheetEl);
     const items = list ? findItems(list) : [];
 
-    if (!list || items.length === 0) {
+    // Second gate: bail out (without injecting) if the rows we found don't
+    // actually look like playlist entries — e.g. the "..." action menu on a
+    // recommended video, which also passed the header check but whose rows
+    // are actions like "Add to queue" / "Save to playlist" / "Not interested".
+    if (!list || items.length === 0 || !looksLikePlaylistList(items)) {
       if (attempts < MAX_ATTEMPTS) {
         setTimeout(tryInject, RETRY_MS);
       }
@@ -419,20 +514,30 @@ function injectSearchBar(sheetEl) {
     });
     listObserver.observe(list, { childList: true, subtree: true });
 
-    /*
-     * Clean up observers when the sheet is removed from the DOM
-     * (i.e. when the user closes the dialog).
-     */
-    const removalObserver = new MutationObserver(() => {
-      if (!document.contains(sheetEl)) {
-        listObserver.disconnect();
-        removalObserver.disconnect();
-      }
-    });
-    removalObserver.observe(document.body, { childList: true, subtree: true });
+    sheetSessions.set(sheetEl, { wrapper, empty, listObserver, list });
   }
 
   tryInject();
+}
+
+/**
+ * Re-derives whether `sheetEl` is currently the "Save to playlist" dialog
+ * and injects or tears down its search bar accordingly. Safe to call
+ * repeatedly and on sheets with no active session — see sheetSessions.
+ *
+ * @param {Element} sheetEl
+ */
+function evaluateSheet(sheetEl) {
+  if (!document.contains(sheetEl)) {
+    teardownSheet(sheetEl);
+    return;
+  }
+
+  if (isSaveToPlaylistDialog(sheetEl)) {
+    injectSearchBar(sheetEl);
+  } else {
+    teardownSheet(sheetEl);
+  }
 }
 
 
@@ -449,14 +554,14 @@ function scanForSheets(node) {
 
   for (const sel of SHEET_SELECTORS) {
     if (node.matches(sel)) {
-      injectSearchBar(node);
+      evaluateSheet(node);
       return; // the node itself matched; no need to query descendants
     }
   }
 
   for (const sel of SHEET_SELECTORS) {
     for (const el of node.querySelectorAll(sel)) {
-      injectSearchBar(el);
+      evaluateSheet(el);
     }
   }
 }
@@ -465,11 +570,33 @@ function scanForSheets(node) {
  * Main observer — watches the entire document body for new nodes.
  * YouTube's SPA navigation and popup rendering both add nodes to the body
  * subtree, so this catches all dialog open events.
+ *
+ * Note this also has to handle YouTube reusing a single sheet element
+ * across *unrelated* popups (even across different videos): opening one
+ * video's "..." menu, then a different video's "..." menu, or opening
+ * "Save to playlist" from the action menu, can all swap the same
+ * yt-contextual-sheet-layout's header/list content in place rather than
+ * inserting a fresh sheet — so the sheet root itself doesn't necessarily
+ * re-appear in mutation.addedNodes. Re-checking the nearest ancestor sheet
+ * on every mutation (not just newly-inserted sheet roots) catches that
+ * transition in both directions: evaluateSheet() injects when the sheet
+ * newly qualifies as the save dialog, and tears down a previously-injected
+ * search bar when it stops qualifying (e.g. reused for a different video's
+ * action menu).
  */
 const globalObserver = new MutationObserver((mutations) => {
   for (const mutation of mutations) {
     for (const node of mutation.addedNodes) {
       scanForSheets(node);
+    }
+
+    const target =
+      mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+    if (!target) continue;
+
+    for (const sel of SHEET_SELECTORS) {
+      const ancestorSheet = target.closest(sel);
+      if (ancestorSheet) evaluateSheet(ancestorSheet);
     }
   }
 });
@@ -502,7 +629,7 @@ function start() {
 
   // Handle the case where the dialog is already visible on script load.
   const existingSheet = findSheet(document);
-  if (existingSheet) injectSearchBar(existingSheet);
+  if (existingSheet) evaluateSheet(existingSheet);
 }
 
 // Wait for the document body to be ready before attaching observers.

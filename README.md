@@ -1,6 +1,6 @@
 # TubeTool – Playlist Search
 
-A Firefox extension that adds a live search box to YouTube's **"Save to playlist"** desktop popup, letting you instantly filter your playlists by title instead of scrolling through a long list.
+A browser extension (Chrome, Edge, and Firefox) that adds a live search box to YouTube's **"Save to playlist"** desktop popup, letting you instantly filter your playlists by title instead of scrolling through a long list.
 
 ## Features
 
@@ -11,13 +11,35 @@ A Firefox extension that adds a live search box to YouTube's **"Save to playlist
 - **No permissions required** — the extension only runs on `youtube.com` and injects no remote code
 - **Keyboard safe** — does not interfere with YouTube's own keyboard shortcuts; all events are contained inside the search bar
 
-## Installation (Firefox)
+## Building
 
-### Temporary (for development/testing)
+`build.sh` packages the extension for each store, copying the shared source files
+alongside the right manifest for that target:
 
-1. Open `about:debugging` in Firefox
-2. Click **This Firefox** → **Load Temporary Add-on…**
-3. Select the `manifest.json` file inside this folder
+```
+./build.sh            # builds both dist/TubeTool-chrome.zip and dist/TubeTool-firefox.xpi
+./build.sh chrome      # Chrome/Edge only
+./build.sh firefox     # Firefox only
+```
+
+## Installation
+
+### Chrome / Edge (unpacked, for development)
+
+1. Run `./build.sh chrome`, then unzip `dist/TubeTool-chrome.zip` into a folder (or just
+   copy `manifest.chrome.json` → `manifest.json` alongside `content.js`, `content.css`,
+   and `icons/`)
+2. Open `chrome://extensions` (`edge://extensions` on Edge)
+3. Enable **Developer mode** → **Load unpacked** → select that folder
+
+### Firefox (temporary, for development/testing)
+
+1. Run `./build.sh firefox`, then unzip `dist/TubeTool-firefox.xpi` into a folder (or just
+   copy `manifest.firefox.json` → `manifest.json` alongside `content.js`, `content.css`,
+   and `icons/`)
+2. Open `about:debugging` in Firefox
+3. Click **This Firefox** → **Load Temporary Add-on…** → select the `manifest.json` inside
+   that folder
 
 The extension stays active until Firefox is restarted.
 
@@ -38,9 +60,11 @@ The extension is available at:
 
 ```
 TubeTool/
-├── manifest.json   Extension manifest (Manifest V2)
-├── content.js      Content script — detects the dialog, injects the search bar
-├── content.css     Styles for the search bar (light + dark theme)
+├── manifest.chrome.json    Extension manifest for Chrome/Edge (Manifest V3)
+├── manifest.firefox.json   Extension manifest for Firefox (Manifest V3 + gecko settings)
+├── build.sh                Packages dist/TubeTool-chrome.zip and dist/TubeTool-firefox.xpi
+├── content.js              Content script — detects the dialog, injects the search bar
+├── content.css             Styles for the search bar (light + dark theme)
 ├── icons/
 │   ├── icon-16.png
 │   ├── icon-32.png
